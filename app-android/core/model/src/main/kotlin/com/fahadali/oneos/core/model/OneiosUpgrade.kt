@@ -65,7 +65,8 @@ class OneiosUpgrade(
             append("After failure: $outcome ($active)")
         }
         // Repeated failures of the same upgrade should not file one issue per tap.
-        val key = Hashes.sha256("$kind:$appVersion:$runtimeVersion:$source:$target:$cause")
+        // The detail is a fixed classifier string, never a substring of the tool output.
+        val key = Hashes.sha256("$kind:$appVersion:$runtimeVersion:$source:$target:$stage:$cause:$detail")
         return Failure(key, cause, log)
     }
 
@@ -121,6 +122,12 @@ class OneiosUpgrade(
         private fun classify(s: String): Pair<Cause, String> = when {
             "no space" in s || "gib free" in s || "not enough" in s || "os error 28" in s -> Cause.STORAGE to "insufficient space"
             "oneios.app" in s || "companion kit" in s -> Cause.COMPANION to "missing or incomplete companion"
+            "guest hard links changed" in s ->
+                Cause.INTEGRITY to "the copied iOS data changed hard links"
+            "original ikernel disks unavailable" in s ->
+                Cause.BLOCKED to "the original iKernel disks are unavailable for rollback"
+            "original ikernel system and disks must be on the oneios stage filesystem" in s ->
+                Cause.BLOCKED to "the original iKernel installation is on the wrong filesystem for rollback"
             "copied ios data differs" in s -> Cause.INTEGRITY to "copied iOS data differs"
             "checksum" in s || "sha256" in s || "sha-256" in s || "not the file that was staged" in s ->
                 Cause.INTEGRITY to "checksum verification failed"

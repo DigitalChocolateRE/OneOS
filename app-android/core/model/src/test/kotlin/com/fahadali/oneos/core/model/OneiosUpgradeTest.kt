@@ -40,6 +40,42 @@ class OneiosUpgradeTest {
         }
     }
 
+    @Test fun nativeUpgradeRefusalsKeepDistinctSanitizedReports() {
+        val log = upgrade()
+        val prefix = "iOS update failed. oneios-tool phone ikernel: "
+        val missing = log.failure(prefix +
+            "original iKernel disks unavailable; restore the native installation before upgrading: " +
+            "/private/var/me: No such file or directory (os error 2) exit=1", now)
+        val wrongFilesystem = log.failure(prefix +
+            "original iKernel system and disks must be on the OneiOS stage filesystem exit=1", now)
+        assertEquals(OneiosUpgrade.Cause.BLOCKED, missing.cause)
+        assertEquals(OneiosUpgrade.Cause.BLOCKED, wrongFilesystem.cause)
+        assertTrue(missing.log.contains("the original iKernel disks are unavailable for rollback"))
+        assertTrue(wrongFilesystem.log.contains("the original iKernel installation is on the wrong filesystem for rollback"))
+
+        log.progress(OneiosUpgrade.Stage.CHECK_COPY, now + 1)
+        val hardLinks = log.failure(prefix +
+            "could not verify the iOS data copy. Original installation kept: guest hard links changed exit=1", now + 2, "24B156")
+        val differentBytes = log.failure(prefix + "copied iOS data differs", now + 3)
+        val retry = log.failure(prefix + "guest hard links changed: /private/var/other", now + 4)
+        assertEquals(OneiosUpgrade.Cause.INTEGRITY, hardLinks.cause)
+        assertTrue(hardLinks.log.contains("failed at check_copy: the copied iOS data changed hard links"))
+        assertTrue(hardLinks.log.contains("previous version active"))
+        val queue = listOf(missing, wrongFilesystem, hardLinks, differentBytes, retry)
+            .fold(emptyList<OneiosUpgradeQueue.Entry>()) { entries, report ->
+                OneiosUpgradeQueue.enqueue(entries, report, now + 4, true)
+            }
+        assertEquals(4, queue.size)
+        assertEquals(hardLinks.key, retry.key)
+        for (entry in queue) {
+            ZipInputStream(Base64.getDecoder().decode(entry.zip).inputStream()).use { zip ->
+                assertEquals("upgrade.txt", zip.nextEntry.name)
+                assertFalse(zip.readBytes().toString(Charsets.UTF_8).contains("/private/var"))
+                assertNull(zip.nextEntry)
+            }
+        }
+    }
+
     @Test fun freshChallengeMustAdvertiseSupportAndHeaderPublishesOnlyCause() {
         val report = upgrade().failure("iOS 27.3 needs at least 37 GiB free (11 GiB available)", now + 100)
         assertTrue(report.log.contains("need 37 GiB, available 11 GiB"))
