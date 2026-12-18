@@ -5,8 +5,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.ByteArrayOutputStream
-import java.io.File
 
 class OneiosTrackerReportTest {
     @Test
@@ -14,41 +12,9 @@ class OneiosTrackerReportTest {
         val payload = OneiosTrackerReport.Payload("école", "wifi", "", "1.0", "0.1.82", "SM-S928B")
         val header = OneiosTrackerReport.rawMetadataHeader(payload)
         assertTrue(java.util.Base64.getDecoder().decode(header).contentEquals(OneiosTrackerReport.jsonBody(payload)))
-        assertEquals(100_000_000L, OneiosTool.logBundleRequest().second["max_bytes"])
-    }
-
-    @Test
-    fun multipartWritesTextFieldsBeforeFileAndExactContentLength() {
-        val tmp = File.createTempFile("oneios-bundle-", ".zip")
-        try {
-            val zipBytes = byteArrayOf(0x50, 0x4b, 0x03, 0x04, 1, 2, 3, 4)
-            tmp.writeBytes(zipBytes)
-            val payload = OneiosTrackerReport.Payload(
-                works = "boot, touch",
-                broken = "Wi-Fi drops",
-                changed = "updated to 0.1.72",
-                appVersion = "0.5.135 (278)",
-                runtimeVersion = "0.1.72 / iOS 27.2.1 (24B156)",
-                deviceModel = "SM-S928B (e3q)",
-                settings = listOf("display=drm", "display-hz=120"),
-                redactions = mapOf("imei" to 1, "serial" to 4),
-            )
-            val (len, write) = OneiosTrackerReport.multipartBody("test-boundary", payload, tmp, "bundle.zip")
-            val out = ByteArrayOutputStream()
-            write(out)
-            val bytes = out.toByteArray()
-            assertEquals(len, bytes.size.toLong())
-            val text = bytes.toString(Charsets.ISO_8859_1)
-            val worksIdx = text.indexOf("name=\"works\"")
-            val redactionsIdx = text.indexOf("name=\"redactions\"")
-            val fileIdx = text.indexOf("name=\"file\"; filename=\"bundle.zip\"")
-            assertTrue(worksIdx in 0 until fileIdx)
-            assertTrue(redactionsIdx in 0 until fileIdx)
-            assertTrue(text.contains("{\"imei\":1,\"serial\":4}"))
-            assertTrue(text.contains("[\"display=drm\",\"display-hz=120\"]"))
-        } finally {
-            tmp.delete()
-        }
+        val challenge = OneiosTrackerReport.Challenge("nonce", "sig", "expiry", 16)
+        assertEquals(100_000_000L, OneiosTool.logBundleRequest(challenge = challenge).second["max_bytes"])
+        assertEquals(Long.MAX_VALUE, OneiosTool.logBundleRequest().second["max_bytes"])
     }
 
     @Test
@@ -158,6 +124,38 @@ class OneiosTrackerReportTest {
         assertTrue(dup.duplicate)
         val err = OneiosTrackerReport.parseTelemetryResponse(429, """{"error":"rate limited","hint":"later"}""")
         assertEquals("rate limited: later", err.exceptionOrNull()?.message)
+        assertEquals(429, (err.exceptionOrNull() as? OneiosTrackerReport.TelemetryHttpError)?.status)
         assertTrue(OneiosTrackerReport.parseTelemetryResponse(201, "{}").isFailure)
+    }
+
+    @Test
+    fun longNotesAreCutWithoutSplittingAnEmoji() {
+        val note = "a".repeat(OneiosTrackerReport.MAX_TEXT - 1) + "\uD83D\uDE00tail"
+        val p = OneiosTrackerReport.payloadFrom(
+            OneiosBugReport.Versions("OneOS", 1, "SM-S928B", "e3q", "16", "BUILD"), emptyList(), note, "", "",
+        )
+        assertEquals(OneiosTrackerReport.MAX_TEXT - 1, p.works.length)
+        assertFalse(Character.isHighSurrogate(p.works.last()))
+        assertEquals("ab", OneiosTrackerReport.clip("ab", 5))
+        assertEquals("a\uD83D\uDE00", OneiosTrackerReport.clip("a\uD83D\uDE00b", 3))
+        assertEquals("a", OneiosTrackerReport.clip("a\uD83D\uDE00b", 2))
+    }
+
+    @Test
+    fun anOldRuntimesUnredactableLogRefusalIsRecognised() {
+        assertTrue(
+            OneiosTrackerReport.logsNeedRuntimeUpdate(
+                "xnuhost-session.log cannot be safely redacted as a distinct UTF-8 log; nothing uploaded",
+            ),
+        )
+        assertFalse(OneiosTrackerReport.logsNeedRuntimeUpdate("Tracker answered HTTP 500"))
+        assertFalse(OneiosTrackerReport.logsNeedRuntimeUpdate(null))
+    }
+
+    @Test
+    fun httpErrorsSayWhatTheTrackerAnswered() {
+        assertEquals("expired: ask again", OneiosTrackerReport.httpError(403, """{"error":"expired","hint":"ask again"}"""))
+        assertEquals("Tracker answered HTTP 502", OneiosTrackerReport.httpError(502, "<html>bad gateway</html>"))
+        assertEquals("Tracker answered HTTP 404", OneiosTrackerReport.httpError(404, null))
     }
 }

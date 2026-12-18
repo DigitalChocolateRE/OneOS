@@ -1,7 +1,5 @@
 package com.fahadali.oneos.core.model
 
-import java.io.File
-import java.io.OutputStream
 import java.util.Base64
 
 /**
@@ -12,7 +10,6 @@ object OneiosTrackerReport {
     const val MAX_TEXT = 2000
     const val MAX_FIELD = 120
     const val MAX_BUNDLE_BYTES = 100_000_000L
-    const val LEGACY_MULTIPART_LIMIT = 32L * 1024 * 1024
     const val RAW_METADATA_HEADER = "X-OneiOS-Report"
     const val MAX_SAVED_REPORTS = 12
 
@@ -21,6 +18,7 @@ object OneiosTrackerReport {
         val sig: String,
         val expiresAt: String,
         val difficulty: Int,
+        val upgradeFailure: Boolean = false,
     )
 
     data class Payload(
@@ -47,7 +45,7 @@ object OneiosTrackerReport {
         val expiresAt = (root["expires_at"] as? String)?.takeIf { it.isNotBlank() }
             ?: return Result.failure(IllegalStateException("Tracker challenge missing expires_at."))
         val difficulty = (root["difficulty"] as? Number)?.toInt() ?: 16
-        return Result.success(Challenge(nonce, sig, expiresAt, difficulty))
+        return Result.success(Challenge(nonce, sig, expiresAt, difficulty, root["upgrade_failure"] == true))
     }
 
     data class Submitted(
@@ -82,16 +80,30 @@ object OneiosTrackerReport {
         metricsJson: String? = null,
         attestationJson: String? = null,
     ): Payload {
-        val appVer = "${versions.appName} (${versions.appCode})".trim().take(MAX_FIELD)
+        val report = metricsJson == null
+        val appVer = if (report) "OneOS ${versions.appName} (versionCode ${versions.appCode})"
+            else "${versions.appName} (${versions.appCode})".trim()
         val rt = buildString {
-            append(versions.runtimeVersion ?: "not staged")
-            if (versions.imageVersion != null) {
-                append(" / iOS ").append(versions.imageVersion)
-                if (versions.imageBuild != null) append(" (").append(versions.imageBuild).append(')')
+            if (report) {
+                append("Current: ").append(versions.runtimeLabel).append(" / ").append(versions.imageLabel)
+                versions.engine?.let { append(" / ").append(it) }
+                versions.sessionAbi?.let { append(" / ABI ").append(it) }
+            } else {
+                // Telemetry uses a session's version and never attributes installed kernels to it.
+                append(versions.runtimeVersion ?: "not staged")
             }
-            val k = versions.imageKernel?.takeIf { it.isNotBlank() } ?: versions.runtimeKernel?.takeIf { it.isNotBlank() }
-            if (k != null) append(" / k:").append(k.take(16))
-        }.take(MAX_FIELD)
+        }.let { clip(it, MAX_FIELD) }
+        // The tracker caps individual fields at 120 characters. Keep both full build IDs
+        // on separate allowlisted lines, including for reports without a log attachment.
+        val details = buildList {
+            if (report) {
+                versions.imageKernel?.let { add("current-image-kernel=$it") }
+                versions.runtimeKernel?.let { add("current-runtime-kernel=$it") }
+                versions.hostKernel?.let { add("android-kernel=$it") }
+                versions.androidSdk?.let { add("android-api=$it") }
+            }
+            addAll(settings)
+        }
         val model = buildString {
             append(versions.phoneModel.trim())
             val dev = versions.phoneDevice.trim()
@@ -107,20 +119,49 @@ object OneiosTrackerReport {
                 if (rel.isNotEmpty()) append(' ').append(rel)
                 if (bld.isNotEmpty()) append(" (").append(bld.take(36)).append(')')
             }
-        }.take(MAX_FIELD)
+        }.let { clip(it, MAX_FIELD) }
         return Payload(
-            works = works.trim().take(MAX_TEXT),
-            broken = broken.trim().take(MAX_TEXT),
-            changed = changed.trim().take(MAX_TEXT),
-            appVersion = appVer,
+            works = clip(works.trim(), MAX_TEXT),
+            broken = clip(broken.trim(), MAX_TEXT),
+            changed = clip(changed.trim(), MAX_TEXT),
+            appVersion = clip(appVer, MAX_FIELD),
             runtimeVersion = rt,
             deviceModel = model,
-            deviceSlug = deviceSlug?.trim()?.takeIf { it.isNotEmpty() }?.take(64),
-            settings = settings.take(64).map { it.take(120) },
+            deviceSlug = deviceSlug?.trim()?.takeIf { it.isNotEmpty() }?.let { clip(it, 64) },
+            settings = details.take(64).map { clip(it, MAX_FIELD) },
             redactions = redactions.filter { (k, v) -> k.isNotEmpty() && k.length <= 40 && v >= 0 },
             metricsJson = metricsJson?.takeIf { it.isNotBlank() },
             attestationJson = attestationJson?.takeIf { it.isNotBlank() },
         )
+    }
+
+    /**
+     * Cuts [s] to at most [max] UTF-16 units without splitting a surrogate pair: a lone half of an emoji is encoded
+     * as "?" in the UTF-8 body and the tracker stored a broken character at the end of a long note.
+     */
+    fun clip(s: String, max: Int): String {
+        if (s.length <= max) return s
+        val end = if (max > 0 && Character.isHighSurrogate(s[max - 1])) max - 1 else max
+        return s.substring(0, end)
+    }
+
+    /**
+     * True when an older runtime's `log-bundle` refused a log it could not redact as text (older runtimes took the
+     * NUL padding xnuhost printed after the S24 Ultra's sensor names for binary, so every session log failed).
+     */
+    fun logsNeedRuntimeUpdate(message: String?): Boolean =
+        message != null && "cannot be safely redacted as a distinct UTF-8 log" in message
+
+    /** The text a tracker HTTP error shows: the server's `{error, hint}` when it sent one, else the status code. */
+    fun httpError(statusCode: Int, body: String?): String {
+        val root = body?.let { runCatching { JsonRead.parse(it) as? Map<*, *> }.getOrNull() }
+        val err = root?.get("error") as? String
+        val hint = root?.get("hint") as? String
+        return when {
+            !err.isNullOrBlank() && !hint.isNullOrBlank() -> "$err: $hint"
+            !err.isNullOrBlank() -> err
+            else -> "Tracker answered HTTP $statusCode"
+        }
     }
 
     /** Formats a shareable reference string linking a tracker report ID (and optional GitHub issue) for paste/copy. */
@@ -130,76 +171,6 @@ object OneiosTrackerReport {
         return "Report #$reportId$suffix: $base/reports/$reportId"
     }
 
-    /**
-     * Builds a `multipart/form-data` payload with all text fields BEFORE the optional `file` part,
-     * returning the exact `Content-Length` and a streaming writer so large ZIP bundles never buffer in RAM.
-     */
-    fun multipartBody(
-        boundary: String,
-        payload: Payload,
-        bundleFile: File?,
-        bundleName: String = "oneios-log-bundle.zip",
-    ): Pair<Long, (OutputStream) -> Unit> {
-        val prefix = StringBuilder()
-        fun addField(name: String, value: String) {
-            if (value.isEmpty()) return
-            prefix.append("--").append(boundary).append("\r\n")
-            prefix.append("Content-Disposition: form-data; name=\"").append(name).append("\"\r\n\r\n")
-            prefix.append(value).append("\r\n")
-        }
-        addField("works", payload.works)
-        addField("broken", payload.broken)
-        addField("changed", payload.changed)
-        addField("app_version", payload.appVersion)
-        addField("runtime_version", payload.runtimeVersion)
-        addField("device_model", payload.deviceModel)
-        payload.deviceSlug?.let { addField("device_slug", it) }
-        if (payload.settings.isNotEmpty()) addField("settings", jsonStringArray(payload.settings))
-        if (payload.redactions.isNotEmpty()) addField("redactions", jsonIntMap(payload.redactions))
-        payload.metricsJson?.let { addField("metrics", it) }
-        payload.attestationJson?.let { addField("attestation", it) }
-
-        val fileHeaderBytes: ByteArray
-        val fileLen: Long
-        val closingBytes: ByteArray
-        if (bundleFile != null) {
-            val safeName = bundleName.replace(Regex("[^A-Za-z0-9._-]"), "_")
-            val fh = buildString {
-                append("--").append(boundary).append("\r\n")
-                append("Content-Disposition: form-data; name=\"file\"; filename=\"").append(safeName).append("\"\r\n")
-                append("Content-Type: application/zip\r\n\r\n")
-            }
-            fileHeaderBytes = fh.toByteArray(Charsets.UTF_8)
-            fileLen = bundleFile.length()
-            closingBytes = "\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8)
-        } else {
-            fileHeaderBytes = ByteArray(0)
-            fileLen = 0L
-            closingBytes = "--$boundary--\r\n".toByteArray(Charsets.UTF_8)
-        }
-
-        val prefixBytes = prefix.toString().toByteArray(Charsets.UTF_8)
-        val totalLen = prefixBytes.size.toLong() + fileHeaderBytes.size.toLong() + fileLen + closingBytes.size.toLong()
-        val writer: (OutputStream) -> Unit = { out ->
-            out.write(prefixBytes)
-            if (bundleFile != null) {
-                out.write(fileHeaderBytes)
-                bundleFile.inputStream().use { input ->
-                    val buf = ByteArray(64 * 1024)
-                    while (true) {
-                        val n = input.read(buf)
-                        if (n < 0) break
-                        out.write(buf, 0, n)
-                    }
-                }
-            }
-            out.write(closingBytes)
-            out.flush()
-        }
-        return totalLen to writer
-    }
-
-    /** Encodes a text-only report (no log bundle) as `application/json`. */
     /** Raw ZIP submissions keep metadata out of the 100 MB request-body budget. */
     fun rawMetadataHeader(payload: Payload): String {
         val encoded = Base64.getEncoder().encodeToString(jsonBody(payload))
@@ -208,6 +179,7 @@ object OneiosTrackerReport {
     }
 
     fun jsonBody(payload: Payload): ByteArray {
+        require(OneiosReportDraft.hasProblem(payload.broken)) { "Describe what’s broken." }
         val parts = mutableListOf<String>()
         fun addStr(key: String, value: String) {
             if (value.isNotEmpty()) parts.add("\"$key\":${jsonQuote(value)}")
@@ -230,14 +202,7 @@ object OneiosTrackerReport {
     fun parseSubmitResponse(trackerUrl: String, statusCode: Int, body: String): Result<Submitted> {
         val root = runCatching { JsonRead.parse(body) as? Map<*, *> }.getOrNull()
         if (statusCode != 201 && statusCode != 202) {
-            val err = root?.get("error") as? String
-            val hint = root?.get("hint") as? String
-            val msg = when {
-                !err.isNullOrBlank() && !hint.isNullOrBlank() -> "$err: $hint"
-                !err.isNullOrBlank() -> err
-                else -> "Tracker answered HTTP $statusCode"
-            }
-            return Result.failure(IllegalStateException(msg))
+            return Result.failure(IllegalStateException(httpError(statusCode, body)))
         }
         val report = root?.get("report") as? Map<*, *>
             ?: return Result.failure(IllegalStateException("Tracker response did not include report details."))
@@ -290,6 +255,7 @@ object OneiosTrackerReport {
 
     /** What the tracker stored for one session: its row id, and whether it already had these exact metrics. */
     data class TelemetrySent(val sessionId: Int, val duplicate: Boolean)
+    class TelemetryHttpError(val status: Int, message: String) : IllegalStateException(message)
 
     /**
      * True when `oneios-tool serve report-attest`'s metrics describe a session worth sending: it ran
@@ -305,7 +271,9 @@ object OneiosTrackerReport {
             val m = root[section] as? Map<*, *> ?: return false
             return keys.any { m[it] is Number }
         }
-        return has("fps", "avg") || has("temp", "soc_max_c", "battery_max_c") || has("battery", "discharge_avg_ma")
+        val faults = root["faults"] as? Map<*, *>
+        return has("fps", "avg") || has("temp", "soc_max_c", "case_max_c", "battery_max_c") || has("battery", "discharge_avg_ma") ||
+            faults?.values?.any { (it as? Number)?.toDouble()?.let { count -> count > 0 } == true } == true
     }
 
     /**
@@ -334,14 +302,7 @@ object OneiosTrackerReport {
     fun parseTelemetryResponse(statusCode: Int, body: String): Result<TelemetrySent> {
         val root = runCatching { JsonRead.parse(body) as? Map<*, *> }.getOrNull()
         if (statusCode != 200 && statusCode != 201) {
-            val err = root?.get("error") as? String
-            val hint = root?.get("hint") as? String
-            val msg = when {
-                !err.isNullOrBlank() && !hint.isNullOrBlank() -> "$err: $hint"
-                !err.isNullOrBlank() -> err
-                else -> "Tracker answered HTTP $statusCode"
-            }
-            return Result.failure(IllegalStateException(msg))
+            return Result.failure(TelemetryHttpError(statusCode, httpError(statusCode, body)))
         }
         val session = root?.get("session") as? Map<*, *>
             ?: return Result.failure(IllegalStateException("Tracker response did not include the session."))

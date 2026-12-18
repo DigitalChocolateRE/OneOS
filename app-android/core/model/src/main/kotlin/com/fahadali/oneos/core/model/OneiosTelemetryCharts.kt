@@ -10,6 +10,7 @@ data class OneiosTelemetryCharts(
 ) {
     data class Sample(val seconds: Long, val value: Double?)
     data class Summary(val version: String, val fps: Double?, val socC: Double?, val caseC: Double?, val batteryC: Double?)
+    data class Runtime(val version: String, val engine: String?)
 
     fun summarize(version: String): Summary = Summary(
         version,
@@ -26,20 +27,27 @@ data class OneiosTelemetryCharts(
     }
 
     companion object {
-        private const val MAX_SAMPLES = 60
+        private const val MAX_SAMPLES = 300
         private const val MAX_JSON_CHARS = 64 * 1024
         private val versionPattern = Regex("""v?[0-9]{1,8}\.[0-9]{1,8}\.[0-9]{1,8}(?:[-+][A-Za-z0-9.+_-]{1,32})?""")
 
         fun validVersion(value: Any?): String? = (value as? String)?.takeIf(versionPattern::matches)
 
+        fun validEngine(value: Any?): String? = when (val value = value as? String) {
+            "xnu", "gunyah", "ikernel" -> value
+            else -> null
+        }
+
         fun fromMetrics(json: String?): OneiosTelemetryCharts? = decode(json, projected = false)
 
         /** Validate the exact attested payload without changing its bytes or accepting free text. */
-        fun performanceRuntime(json: String?): String? {
+        fun performanceRuntime(json: String?): Runtime? {
             if (json.isNullOrBlank() || json.length > MAX_JSON_CHARS) return null
             val root = runCatching { JsonRead.parse(json) as? Map<*, *> }.getOrNull() ?: return null
-            if (!root.keys.all { it in setOf("runtime_version", "duration_s", "fps", "temp", "battery", "faults") }) return null
+            if (!root.keys.all { it in setOf("runtime_version", "runtime_engine", "duration_s", "fps", "temp", "battery", "faults") }) return null
             val version = validVersion(root["runtime_version"]) ?: return null
+            val engine = validEngine(root["runtime_engine"])
+            if (root.containsKey("runtime_engine") && engine == null) return null
             if ((root["duration_s"] as? Number)?.toLong()?.let { it > 0 } != true) return null
             fun numeric(value: Any?): Boolean = value == null || (value as? Number)?.toDouble()?.isFinite() == true
             fun section(name: String, numericFields: Set<String>, sampleFields: Set<String> = emptySet()): Boolean {
@@ -55,11 +63,11 @@ data class OneiosTelemetryCharts(
                     } else key in numericFields && numeric(value)
                 }
             }
-            return version.takeIf {
+            return Runtime(version, engine).takeIf {
                 section("fps", setOf("avg", "min", "max"), setOf("t", "v")) &&
                     section("temp", setOf("soc_avg_c", "soc_max_c", "case_max_c", "battery_max_c"), setOf("t", "soc", "case", "bat")) &&
                     section("battery", setOf("discharge_avg_ma", "discharge_peak_ma"), setOf("t", "ma")) &&
-                    section("faults", setOf("panics", "kernel_faults", "host_faults", "jetsam", "crashes"))
+                    section("faults", setOf("panics", "kernel_faults", "host_faults", "host_call_faults", "host_thread_faults", "jetsam", "crashes"))
             }
         }
 
