@@ -126,6 +126,33 @@ object OneiosSystem {
     const val ENGINE_XNU = "xnu"
     const val ENGINE_IKERNEL = "ikernel"
 
+    /**
+     * The Gunyah engine word. Not an `xnuhost.conf` value: the app keeps the choice itself and passes the word on the
+     * switch verb. The switch then starts OneiOS's Gunyah session (by Cris; `runtime/scripts/oneios_gunyah.sh`,
+     * `docs/gunyah.md` section 9 there) and not xnuhost.
+     */
+    const val ENGINE_GUNYAH = "gunyah"
+    const val GUNYAH_TITLE = "Gunyah (native VM)"
+
+    /** Where OneiOS's `oneios-tool build gunyah stage` puts the Gunyah images and boot disk (ONEIOS_GUNYAH_STAGE). */
+    const val GUNYAH_STAGE = "/data/local/tmp/oneos-ios"
+
+    /**
+     * The phones where Gunyah is the default engine: the Galaxy S25 (SM-S931*), the phone Cris booted iOS 27 on with
+     * it. Every other phone can pick Gunyah, marked not tested.
+     */
+    fun gunyahTestedOn(model: String?): Boolean = model?.trim()?.uppercase(Locale.ROOT)?.startsWith("SM-S931") == true
+
+    /**
+     * The engine a switch uses. [gunyahChoice] is the user's own pick (true: Gunyah, false: the xnuhost.conf engine,
+     * null: no pick yet). With no pick, Gunyah on the Galaxy S25 and [confEngine] everywhere else.
+     */
+    fun engineFor(model: String?, confEngine: OneiosEngine, gunyahChoice: Boolean?): OneiosEngine = when (gunyahChoice) {
+        true -> OneiosEngine.GUNYAH
+        false -> confEngine
+        null -> if (gunyahTestedOn(model)) OneiosEngine.GUNYAH else confEngine
+    }
+
     /** Plain-text labels for the native iKernel runtime engine option. */
     const val IKERNEL_TITLE = "iKernel (Native)"
     const val IKERNEL_SUMMARY = "Native iKernel engine (xnuhost --mode ikernel). Automatically uses takeover mode " +
@@ -150,10 +177,25 @@ object OneiosSystem {
         "returns to One UI in place; only when the return in place cannot put One UI back does the phone restart into " +
         "One UI. Not tried on a phone yet."
 
-    /** Whether the Switch sheet offers the Android takeover's toggle on this phone. */
-    fun takeoverOfferedOn(profile: PhoneProfile?, hostDevice: HostDeviceRow? = null): Boolean =
-        profile?.id !in setOf(Profiles.ID_A55, Profiles.ID_A35) && hostDevice?.name !in setOf("galaxy-a55", "galaxy-a35") &&
-            ((hostDevice?.takeover == true) || (profile != null && profile.enabled && profile.id in TAKEOVER_PROFILE_IDS))
+    /** The tick the Switch sheet asks for when the Android takeover runs on a phone where it was not tested. */
+    const val TAKEOVER_UNTESTED_ACK = "The Android takeover is not tested on this phone. I understand that the touchscreen " +
+        "grab, the service stops and the way back to One UI may not work here, and that the phone may need a restart " +
+        "to get back to One UI."
+
+    /**
+     * Whether the Switch sheet offers the Android takeover's toggle on this phone: on every phone since 2026-12-18
+     * (OneiOS's runtime runs it everywhere and warns where its host table has not tested it). Where
+     * [takeoverTestedOn] is false, the sheet adds the [TAKEOVER_UNTESTED_ACK] tick before a takeover switch.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    fun takeoverOfferedOn(profile: PhoneProfile?, hostDevice: HostDeviceRow? = null): Boolean = true
+
+    /**
+     * Whether the Android takeover was tested on this phone: its row of OneiOS's host table (`devices.json`) says
+     * `takeover: true`, or its profile is one of [TAKEOVER_PROFILE_IDS].
+     */
+    fun takeoverTestedOn(profile: PhoneProfile?, hostDevice: HostDeviceRow? = null): Boolean =
+        (hostDevice?.takeover == true) || (profile != null && profile.enabled && profile.id in TAKEOVER_PROFILE_IDS)
 
     /** An A55 switch requires the image the experimental hosted profile was designed for. */
     fun a55ImageProblem(profile: PhoneProfile?, imageBuild: String?): String? =
@@ -173,10 +215,12 @@ object OneiosSystem {
     /**
      * Root's switch verb's arguments: the versionCode, the tick, the mode (takeover for Android takeover or whenever
      * [engine] is [OneiosEngine.IKERNEL]), and the engine word only for [OneiosEngine.IKERNEL] (hosted XNU: two or
-     * three words, unchanged).
+     * three words, unchanged). [OneiosEngine.GUNYAH]: hosted and the engine word, since the Gunyah session stops One
+     * UI itself.
      */
     fun switchArgs(versionCode: Int, takeover: Boolean, engine: OneiosEngine = OneiosEngine.XNU): List<String> = when (engine) {
         OneiosEngine.IKERNEL -> listOf(versionCode.toString(), "1", MODE_TAKEOVER, engine.word)
+        OneiosEngine.GUNYAH -> listOf(versionCode.toString(), "1", MODE_HOSTED, engine.word)
         OneiosEngine.XNU -> listOf(versionCode.toString(), "1") + if (takeover) listOf(MODE_TAKEOVER) else emptyList()
     }
 
@@ -288,7 +332,8 @@ enum class OneiosKind(val word: String, val manifestName: String, val label: Str
  */
 enum class OneiosEngine(val word: String, val label: String) {
     XNU(OneiosSystem.ENGINE_XNU, "Hosted XNU"),
-    IKERNEL(OneiosSystem.ENGINE_IKERNEL, OneiosSystem.IKERNEL_TITLE);
+    IKERNEL(OneiosSystem.ENGINE_IKERNEL, OneiosSystem.IKERNEL_TITLE),
+    GUNYAH(OneiosSystem.ENGINE_GUNYAH, OneiosSystem.GUNYAH_TITLE);
 
     companion object {
         /** Relative path of the iKernel executable inside a staged runtime package. */
@@ -310,6 +355,7 @@ enum class OneiosEngine(val word: String, val label: String) {
         fun parseOrNull(word: String?): OneiosEngine? = when (word?.trim()?.lowercase(Locale.ROOT)) {
             XNU.word -> XNU
             IKERNEL.word -> IKERNEL
+            GUNYAH.word -> GUNYAH
             else -> null
         }
     }

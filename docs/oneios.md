@@ -157,9 +157,13 @@ Every safety mechanism for returning to One UI runs on One UI's side of the kern
 
 ### Optional Android takeover mode
 
-On profiles that support it (`s-ultra-8650`, `s-ultra-8850`), the Switch confirm sheet offers an opt-in **Android
-takeover** toggle (`session-mode=takeover`). Before stopping One UI, preflight verifies `xnuhost --host-info` reports
-`takeover=yes`. In takeover mode, `xnuhost` grabs only the touchscreen (`sec_touchscreen`, never key devices), the
+The Switch confirm sheet offers an opt-in **Android takeover** toggle (`session-mode=takeover`) on every phone (since
+2026-12-18; before, only the `s-ultra-8650` and `s-ultra-8850` profiles). It was tested only where OneiOS's host
+table (`devices.json`) has `takeover: true`, or on those two profiles. On any other phone, the sheet shows one more
+tick, `OneiosSystem.TAKEOVER_UNTESTED_ACK`, while the takeover is on (iKernel, or the toggle ticked), and Switch
+needs it then. Before stopping One UI, preflight verifies that `xnuhost --host-info` reports `takeover=yes` or
+`takeover=untested` (it warns on `untested`). A runtime up to 0.1.94 reports `takeover=no` there, and the switch
+refuses it. In takeover mode, `xnuhost` grabs only the touchscreen (`sec_touchscreen`, never key devices), the
 switch stops non-critical services listed in `takeover-stops` (restarted in Gate B), optionally reclaims caches, and
 runs a host-side battery-temperature CPU cap (50 °C / 52 °C / 55 °C return trigger). All state is restored on return.
 
@@ -181,9 +185,14 @@ Alongside the default **Hosted XNU** engine (`engine=xnu`), OneOS supports switc
   runtime-packaged `oneios_switch.sh`. All return-to-One-UI safeguards (volume-key chord, host watcher, wakelock,
   watchdog feeder, and `oneios_return.sh` in-place restore / reboot failsafe) stay active.
 - **Update to iOS 27.3** is available on the iOS page in One UI for a prepared default iPhone18,2 native
-  iOS 27.2.1 (24B156) installation. If the staged tool predates the update command, tapping this row first checks
-  for and installs a newer OneiOS runtime through the normal release downloader. The app checks the native build
-  again before downloading firmware. A matching runtime must be published or imported for this to work.
+  iOS 27.2.1 (24B156) installation. If the staged tool predates the update command **or** the staged runtime
+  lacks a complete OneiOS.app, the row first checks for and installs a newer OneiOS runtime through the normal
+  release downloader. Status reports `native-companion missing` for a missing, empty, unowned or unlisted
+  executable, Info.plist or app icon. This quick check does not replace the installer's verification.
+  The app checks the native build and prerequisites again before downloading firmware. If no newer release
+  supplies the companion, import a complete runtime before retrying. Do not erase the existing iOS files.
+  Finish or cancel an in-progress OneOS APK installation before starting an upgrade; replacing the app can
+  stop the migration worker.
   Allow 11.9 GB of downloads from Apple and 36 GiB free plus room for a copy of your iOS data. The verified
   runtime tool checks the pinned firmware and installs a separate native root and disk, keeping the old pair.
   Interrupted downloads can resume. A previous migration or existing slot blocks replacement to protect user data.
@@ -339,6 +348,21 @@ reuses OneOS's One UI layouts and components:
   `gpuctl`, `displayctl`, `brightctl`, `camctl`) while One UI keeps running, classifying results via `oneios-tool checks
   classify` (with local fallback), enforcing per-check timeouts, and restoring backlight/ALS/display state on stop or
   timeout.
+- **Failed iOS upgrades:** Open **Reports and issue progress → Last failed iOS upgrade** to read or copy
+  the most recent filtered upgrade log, even without a tracker key. **Report failed iOS upgrades automatically**
+  is off by default, independent of performance telemetry and manual log sharing. Choose once at a native update
+  or change it in **Log sharing settings**. Turning it off clears queued uploads. Cancelled tasks do not file
+  reports. A later status check can recover an interrupted native upgrade if its original build is still
+  active; it does not assume a failed migration when it cannot verify the active build.
+  With consent, failed native, runtime, image, kernel and add-on operations send a single private
+  `upgrade.txt` ZIP member with known versions, step timings, classified errors, selected numerical codes,
+  space requirements when available, and the observed active version when known. No raw tool output,
+  identifiers, paths, files or session logs. The tracker may open a public GitHub issue with the general
+  cause only. A scoped reporting key and an explicit `upgrade_failure: true` response to the existing tracker
+  challenge are required before uploading to `POST /api/reports`. No fallback to ordinary public reports.
+  Up to six reports are retained for retries on later checks, at most four attempts per report over 24 hours.
+  Retries reuse the same ZIP and random incident token but get a fresh challenge. An APK update is not
+  an iOS upgrade and does not generate this report.
 - **Session logs & bug reports (`OneiosLogsActivity`, `OneiosLogActivity`, `OneiosBugReport`, `OneiosReporting`, `OneiosTrackerReport`):** Views
   `session/xnuhost.log`, the five prior rotated logs, and switch/return/display/feeder logs with chunked loading, search,
   and level chips (`E`, `!!`, `panic`, `guest`). Summarizes boot progress, panics, and exit causes via `oneios-tool
@@ -348,6 +372,9 @@ reuses OneOS's One UI layouts and components:
   when a `report:write` key is provided at build time (`-Poneios.trackerKey`, `ONEIOS_TRACKER_KEY`, or
   `~/.oneios-tracker-key`), returning a copyable Report ID (`#N`) and linked GitHub issue, and tracking status via
   `GET /api/reports/{id}`. **What’s broken?** requires a nonblank description even with logs attached.
+  Apple ID sign-in/verification and FairPlay are known work-in-progress issues. A mention in **What’s broken?**
+  returns the user to the intact draft before preview. For mixed reports, remove those details and describe
+  only the separate problem; the app does not silently delete any text.
   **What works?** and **What changed?** are optional. Validation preserves the draft.
   Reports label the installed app version and code, Android release and build, runtime, iOS release and
   build, kernel IDs, engine and ABI when available. For each attached log the tracker also receives

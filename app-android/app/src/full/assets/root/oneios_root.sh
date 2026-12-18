@@ -90,14 +90,16 @@
 #     Download, migrate and verify native iOS 27.3. Switching is a separate user action.
 #   ikernel-storage show|auto|<GiB>
 #     Read iKernel storage or change the shared capacity while iOS is stopped.
-#   switch <versionCode> <ack> [hosted|takeover] [xnu|ikernel]
+#   switch <versionCode> <ack> [hosted|takeover] [xnu|ikernel|gunyah]
 #                               the preflight, then the session, detached, in
 #                               init's mount namespace (ack 1 = the
 #                               experimental tick; takeover = the Android
 #                               takeover's toggle, passed to the switch as
 #                               ONEIOS_SESSION_MODE=takeover; ikernel = native
 #                               iKernel engine, forces takeover and exports
-#                               ONEIOS_ENGINE=ikernel; hosted/xnu or omitted:
+#                               ONEIOS_ENGINE=ikernel; gunyah = the Gunyah
+#                               runtime of OneiOS (by Cris), hosted, exports
+#                               ONEIOS_ENGINE=gunyah; hosted/xnu or omitted:
 #                               xnuhost.conf decides)
 #   return                      Back to One UI: runs oneios_return.sh, detached,
 #                               in init's mount namespace. With no open session
@@ -333,6 +335,24 @@ run_preflight() {
     done
 }
 
+# update-v54 --check identifies the active root, not whether this runtime
+# includes the complete OneiOS.app needed by the migration. This fast probe
+# only routes the prerequisite. update-v54 still validates hashes and content.
+native_companion_present() {
+    guest=lib/guest/ikernel/24B156/Applications/OneiOS.app
+    for part in OneiOS Info.plist AppIcon60x60-2x.png AppIcon60x60-3x.png; do
+        file="$STAGE/runtime/$guest/$part"
+        [ -f "$file" ] && [ -s "$file" ] && mine "$file" || return 1
+    done
+    awk -v p="$guest/" '
+        $2 == p "OneiOS" { code=1 }
+        $2 == p "Info.plist" { plist=1 }
+        $2 == p "AppIcon60x60-2x.png" { x2=1 }
+        $2 == p "AppIcon60x60-3x.png" { x3=1 }
+        END { exit !(code && plist && x2 && x3) }
+    ' "$STAGE/runtime.sha256" 2>/dev/null
+}
+
 do_status() {
     [ $# -eq 0 ] || usage "status"
     if [ ! -d "$STAGE" ]; then
@@ -433,7 +453,9 @@ do_status() {
         # The hosted manifest stays on 24B156 even after a native update.
         if native=$("$TOOL_BIN" phone ikernel update-v54 --local "$STAGE" --check </dev/null 2>/dev/null); then
             case "$native" in
-                "iKernel: installed 24B156") say "@@RESULT native 24B156" ;;
+                "iKernel: installed 24B156")
+                    say "@@RESULT native 24B156"
+                    native_companion_present || say "@@RESULT native-companion missing" ;;
                 "iKernel: installed 24C69") say "@@RESULT native 24C69" ;;
             esac
         elif ! "$TOOL_BIN" phone ikernel update-v54 --help </dev/null >/dev/null 2>&1; then
@@ -2017,21 +2039,26 @@ do_ikernel_storage() {
 }
 
 do_switch() {
-    [ $# -eq 2 ] || [ $# -eq 3 ] || [ $# -eq 4 ] || usage "switch <versionCode> <ack> [hosted|takeover] [xnu|ikernel]"
+    [ $# -eq 2 ] || [ $# -eq 3 ] || [ $# -eq 4 ] || usage "switch <versionCode> <ack> [hosted|takeover] [xnu|ikernel|gunyah]"
     # The Android takeover's toggle (docs/oneios.md, "Android takeover"): only takeover is passed on; hosted, or no
     # third word, passes nothing, so a session-mode= in xnuhost.conf still decides.
     SMODE=""
     case "${3:-hosted}" in hosted) ;; takeover) SMODE=takeover ;; *) usage "switch: the session mode is hosted or takeover" ;; esac
     ENG_ARG=""
     if [ $# -eq 4 ]; then
-        case "$4" in xnu|ikernel) ENG_ARG=$4 ;; *) usage "switch: the engine is xnu or ikernel" ;; esac
+        case "$4" in xnu|ikernel|gunyah) ENG_ARG=$4 ;; *) usage "switch: the engine is xnu, ikernel or gunyah" ;; esac
     fi
     is_dec "$1" || usage "switch versionCode '$1'"
     case "$2" in 1) ;; *) refuse "the experimental tick was not given" ;; esac
     stage_ok
     session_open && refuse "an iOS session is already running"
     ENGINE=""
-    if [ "$ENG_ARG" = ikernel ] || { [ -z "$ENG_ARG" ] && [ "$(conf_engine_read)" = ikernel ]; }; then
+    # Gunyah (the app's pick, never xnuhost.conf's): the Gunyah session (OneiOS runtime/scripts/oneios_gunyah.sh) stops One UI itself, so no takeover.
+    # The switch's preflight checks /dev/gunyah, the session, bin/oneios-gunyah, lib/gunyah/crosvm and the staged images.
+    if [ "$ENG_ARG" = gunyah ]; then
+        ENGINE=gunyah
+        SMODE=""
+    elif [ "$ENG_ARG" = ikernel ] || { [ -z "$ENG_ARG" ] && [ "$(conf_engine_read)" = ikernel ]; }; then
         ENGINE=ikernel
         SMODE=takeover
         ikernel_bins_ok

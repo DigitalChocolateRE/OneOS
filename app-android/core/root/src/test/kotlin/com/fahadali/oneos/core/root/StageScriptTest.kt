@@ -1156,54 +1156,50 @@ class StageScriptTest {
         }
     }
 
-    /**
-     * 0.4.11: the Galaxy S26 (SM-S942 and the Japanese SC-51G, m1q, SM8850)
-     * takes the S Ultra's two sets; the S24 Ultra (SM-S928, e3q, SM8650), S23
-     * (SM-S911, dm1q) and S23+ (SM-S916, dm2q, SM8550) take the X9U set only.
-     */
+    // Separate methods allow CI to shard these profiles while keeping every shell in each case.
     @Test
-    fun galaxyS26TakesTheSUltraSets() = takesTheSUltraSets(Profiles.S_8850, "SM-S942B")
+    fun galaxyS26SnapdragonTakesTheSUltraSets() = assertSUltraSets(Profiles.S_8850, "SM-S942B")
 
     @Test
-    fun galaxyS26JapanTakesTheSUltraSets() = takesTheSUltraSets(Profiles.S_8850_JP, "SC-51G")
+    fun galaxyS26JapanTakesTheSUltraSets() = assertSUltraSets(Profiles.S_8850_JP, "SC-51G")
 
     @Test
-    fun galaxyS24UltraTakesTheSUltraSets() = takesTheSUltraSets(Profiles.S_ULTRA_8650, "SM-S928B")
+    fun galaxyS24UltraTakesTheSUltraSets() = assertSUltraSets(Profiles.S_ULTRA_8650, "SM-S928B")
 
     @Test
-    fun galaxyS23TakesTheSUltraSets() = takesTheSUltraSets(Profiles.S_8550, "SM-S911B")
+    fun galaxyS23TakesTheSUltraSets() = assertSUltraSets(Profiles.S_8550, "SM-S911B")
 
     @Test
-    fun galaxyS23PlusTakesTheSUltraSets() = takesTheSUltraSets(Profiles.S_PLUS_8550, "SM-S916U")
+    fun galaxyS23PlusTakesTheSUltraSets() = assertSUltraSets(Profiles.S_PLUS_8550, "SM-S916U")
 
     @Test
-    fun galaxyS26PlusSnapdragonTakesTheSUltraSets() = takesTheSUltraSets(Profiles.S_PLUS_8850, "SM-S947U")
+    fun galaxyS26PlusSnapdragonTakesTheSUltraSets() = assertSUltraSets(Profiles.S_PLUS_8850, "SM-S947U")
 
     @Test
-    fun galaxyS26PlusExynosTakesTheSUltraSets() = takesTheSUltraSets(Profiles.S_PLUS_9965, "SM-S947B")
+    fun galaxyS26PlusExynosTakesTheSUltraSets() = assertSUltraSets(Profiles.S_PLUS_9965, "SM-S947B")
 
     @Test
-    fun galaxyS26ExynosTakesTheSUltraSets() = takesTheSUltraSets(Profiles.S_9965, "SM-S942B")
+    fun galaxyS26ExynosTakesTheSUltraSets() = assertSUltraSets(Profiles.S_9965, "SM-S942B")
 
     @Test
-    fun galaxyZFlip7TakesTheSUltraSets() = takesTheSUltraSets(Profiles.FLIP7, "SM-F766U")
+    fun galaxyZFlip7TakesTheSUltraSets() = assertSUltraSets(Profiles.FLIP7, "SM-F766U")
 
     @Test
-    fun galaxyA57TakesTheSUltraSets() = takesTheSUltraSets(Profiles.A57, "SM-A576B")
+    fun galaxyA57TakesTheSUltraSets() = assertSUltraSets(Profiles.A57, "SM-A576B")
 
     @Test
-    fun galaxyA56TakesTheSUltraSets() = takesTheSUltraSets(Profiles.A56, "SM-A566B")
+    fun galaxyA56TakesTheSUltraSets() = assertSUltraSets(Profiles.A56, "SM-A566B")
 
     @Test
-    fun galaxyZFlip5TakesTheSUltraSets() = takesTheSUltraSets(Profiles.FLIP5, "SM-F731B")
+    fun galaxyZFlip5TakesTheSUltraSets() = assertSUltraSets(Profiles.FLIP5, "SM-F731B")
 
     @Test
-    fun galaxyZFlip8TakesTheSUltraSets() = takesTheSUltraSets(Profiles.FLIP8, "SM-F776B")
+    fun galaxyZFlip8TakesTheSUltraSets() = assertSUltraSets(Profiles.FLIP8, "SM-F776B")
 
     @Test
-    fun galaxyA36TakesTheSUltraSets() = takesTheSUltraSets(Profiles.A36, "SM-A366B")
+    fun galaxyA36TakesTheSUltraSets() = assertSUltraSets(Profiles.A36, "SM-A366B")
 
-    private fun takesTheSUltraSets(p: PhoneProfile, model: String) = eachShell { fr ->
+    private fun assertSUltraSets(p: PhoneProfile, model: String) = eachShell { fr ->
         fr.props["ro.product.model"] = model
         fr.props["ro.product.device"] = p.codename
         fr.props["ro.soc.model"] = p.socModel

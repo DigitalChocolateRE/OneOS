@@ -167,7 +167,7 @@ object OneiosRoot {
     val SESSION_MODES: Set<String> = setOf(OneiosSystem.MODE_HOSTED, OneiosSystem.MODE_TAKEOVER)
 
     /** The switch verb's optional fourth word: the runtime engine (`xnu` or `ikernel`). */
-    val ENGINES: Set<String> = setOf(OneiosEngine.XNU.word, OneiosEngine.IKERNEL.word)
+    val ENGINES: Set<String> = setOf(OneiosEngine.XNU.word, OneiosEngine.IKERNEL.word, OneiosEngine.GUNYAH.word)
     private val HEX64 = Regex("^[0-9a-f]{64}$")
     private val WORD = Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$")
     private val BID = Regex("^xnu-[A-Za-z0-9._-]{1,85}$")
@@ -278,7 +278,7 @@ object OneiosRoot {
                 arg(0, DEC, "a versionCode")
                 args.getOrNull(1)?.let { if (it != "0" && it != "1") p += "switch: the tick is 0 or 1" }
                 args.getOrNull(2)?.let { if (it !in SESSION_MODES) p += "switch: the session mode is hosted or takeover" }
-                args.getOrNull(3)?.let { if (it !in ENGINES) p += "switch: the engine is xnu or ikernel" }
+                args.getOrNull(3)?.let { if (it !in ENGINES) p += "switch: the engine is xnu, ikernel or gunyah" }
             }
             Verb.COREFP_PLACE -> {
                 // Either the fetched folder of the stage ($STAGE/corefp-fetch) as a single argument, or 1..64
@@ -447,6 +447,7 @@ data class OneiosStatus(
     val checking: Boolean = false,
     /** Native root identity, separate from the hosted image. "runtime" needs a newer verifier. */
     val nativeBuild: String? = null,
+    val nativeCompanionMissing: Boolean = false,
 ) {
     /**
      * One UI is already back and `oneios_return.sh` is only finishing Gate C's post-unlock stability check
@@ -460,6 +461,7 @@ data class OneiosStatus(
     val canUpdateNative: Boolean
         get() = engine == OneiosEngine.IKERNEL && ikernelReady && runtime != null && image?.build == "24B156" &&
             !sessionOpen && !checking && (nativeBuild == "24B156" || nativeBuild == "runtime")
+    val needsNativeRuntime: Boolean get() = nativeBuild == "runtime" || (nativeBuild == "24B156" && nativeCompanionMissing)
     val nativeUpdated: Boolean get() = engine == OneiosEngine.IKERNEL && nativeBuild == "24C69"
     val bootVersion: String? get() = if (nativeUpdated) "27.3" else image?.version
 
@@ -483,7 +485,10 @@ data class OneiosStatus(
     companion object {
         fun parse(results: List<String>): OneiosStatus {
             val native = results.singleOrNull { it.startsWith("native ") }?.removePrefix("native ")
-            var s = OneiosStatus(nativeBuild = native?.takeIf { it in setOf("24B156", "24C69", "runtime") })
+            var s = OneiosStatus(
+                nativeBuild = native?.takeIf { it in setOf("24B156", "24C69", "runtime") },
+                nativeCompanionMissing = "native-companion missing" in results,
+            )
             for (line in results) {
                 val w = line.trim().split(' ')
                 val rest = { n: Int -> w.drop(n).joinToString(" ").takeIf { it.isNotBlank() } }
