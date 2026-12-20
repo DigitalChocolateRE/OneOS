@@ -127,7 +127,7 @@ class OneiosTest {
         assertFalse(OneiosSystem.offeredOn("SM-S936B", "pa2q", "SM8850"))
         assertFalse(OneiosSystem.offeredOn("SM-S921B", "e1q", "SM8650"))
         assertFalse(OneiosSystem.offeredOn("SM-F976B", "q8q", "SM8850"))
-        assertFalse(OneiosSystem.offeredOn("SM-A576B", "a57x", "s5e8865"))
+        assertTrue(OneiosSystem.offeredOn("SM-A576B", "a57x", "s5e8865"))
     }
 
     @Test
